@@ -3,7 +3,6 @@ import 'dart:convert';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
-import 'package:file_picker/file_picker.dart' as fp;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -12,10 +11,15 @@ import 'package:url_launcher/url_launcher_string.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 
+import 'portal_file_bridge.dart';
+import 'portal_files.dart';
 import 'portal_hosts.dart';
 
 const portalAlertChannelId = 'gf_portal_alerts';
 const portalAlertChannelName = 'G&F Portal EU';
+const portalDownloadChannelId = 'gf_portal_downloads';
+const portalDownloadChannelName = 'Sťahovanie';
+const _downloadPayloadPrefix = 'gf-download:';
 
 Future<void> ensurePortalAlertChannel() async {
   final plugin = FlutterLocalNotificationsPlugin();
@@ -29,6 +33,14 @@ Future<void> ensurePortalAlertChannel() async {
       portalAlertChannelName,
       description: 'Chat and portal alerts',
       importance: Importance.high,
+    ),
+  );
+  await androidPlugin?.createNotificationChannel(
+    const AndroidNotificationChannel(
+      portalDownloadChannelId,
+      portalDownloadChannelName,
+      description: 'Saved portal documents',
+      importance: Importance.defaultImportance,
     ),
   );
 }
@@ -50,15 +62,18 @@ class _PortalWebViewScreenState extends State<PortalWebViewScreen> {
   Future<void>? _messagingInit;
   String? _pendingClickPayload;
   bool _pageReady = false;
+  final DownloadAssembler _downloads = DownloadAssembler();
+  final Map<String, DateTime> _recentDownloads = {};
 
   @override
   void initState() {
     super.initState();
+    PortalFileBridge.listen(_onNativeDownload);
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setNavigationDelegate(
         NavigationDelegate(
-          onPageStarted: (url) => unawaited(_leaveWebViewIfExternal(url)),
+          onPageStarted: (url) => unawaited(_onPageStarted(url)),
           onPageFinished: (_) => unawaited(_onPageFinished()),
         ),
       )
@@ -71,6 +86,7 @@ class _PortalWebViewScreenState extends State<PortalWebViewScreen> {
 
   @override
   void dispose() {
+    PortalFileBridge.listen(null);
     _tokenRefreshSub?.cancel();
     _openedSub?.cancel();
     super.dispose();
@@ -87,6 +103,7 @@ class _PortalWebViewScreenState extends State<PortalWebViewScreen> {
       }
     } catch (_) {}
     await _configureAndroid();
+    unawaited(_installDownloadHook());
     await _controller.loadRequest(Uri.parse(PortalHosts.portalUrl));
   }
 
@@ -139,6 +156,14 @@ class _PortalWebViewScreenState extends State<PortalWebViewScreen> {
         importance: Importance.high,
       ),
     );
+    await plugin?.createNotificationChannel(
+      const AndroidNotificationChannel(
+        portalDownloadChannelId,
+        portalDownloadChannelName,
+        description: 'Saved portal documents',
+        importance: Importance.defaultImportance,
+      ),
+    );
     final launch = await _notifications.getNotificationAppLaunchDetails();
     final launchPayload = launch?.notificationResponse?.payload;
     if (launch?.didNotificationLaunchApp == true &&
@@ -159,6 +184,10 @@ class _PortalWebViewScreenState extends State<PortalWebViewScreen> {
   }
 
   void _queueClickPayload(String payload) {
+    if (payload.startsWith(_downloadPayloadPrefix)) {
+      unawaited(_openSavedDownload(payload));
+      return;
+    }
     if (!_pageReady) {
       _pendingClickPayload = payload;
       return;
@@ -195,8 +224,11 @@ class _PortalWebViewScreenState extends State<PortalWebViewScreen> {
         onShowPrompt: _onGeolocationPrompt,
       );
       await webPlatform.setOnShowFileSelector((params) async {
-        final files = await fp.FilePicker.pickFiles(type: fp.FileType.image);
-        return files.map((file) => file.path).whereType<String>().toList();
+        try {
+          return await PortalFileBridge.chooseFiles(params);
+        } catch (_) {
+          return const <String>[];
+        }
       });
     }
   }
@@ -260,6 +292,13 @@ class _PortalWebViewScreenState extends State<PortalWebViewScreen> {
     } catch (_) {}
   }
 
+  Future<void> _onPageStarted(String url) async {
+    await _leaveWebViewIfExternal(url);
+    try {
+      await _controller.runJavaScript(downloadHookSource);
+    } catch (_) {}
+  }
+
   /// Opens ordinary links in the system browser without rewriting the URL.
   ///
   /// Google's SetSID redirect carries an encoded `continue` value. Passing
@@ -289,8 +328,10 @@ class _PortalWebViewScreenState extends State<PortalWebViewScreen> {
   Future<void> _injectScripts() async {
     final bridge = await rootBundle.loadString('assets/portal-native-bridge.js');
     await _controller.runJavaScript(_portalApiPrelude());
+    await _controller.runJavaScript(downloadHookSource);
     await _controller.runJavaScript(bridge);
     await _signalPushReady();
+    unawaited(_installDownloadHook());
   }
 
   void _onPortalNativeMessage(JavaScriptMessage message) {
@@ -316,7 +357,182 @@ class _PortalWebViewScreenState extends State<PortalWebViewScreen> {
         ));
       case 'getNativeToken':
         unawaited(_resolveNativeToken(decoded['requestId'] as String? ?? ''));
+      case 'downloadUrl':
+        unawaited(_downloadFromPage(decoded));
+      case 'saveFileChunk':
+        unawaited(_saveFileChunk(decoded));
     }
+  }
+
+  Future<void> _installDownloadHook() async {
+    for (var attempt = 0; attempt < 8; attempt++) {
+      try {
+        if (await PortalFileBridge.installDownloadListener()) return;
+      } catch (_) {}
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+  }
+
+  bool _claimDownload(String url) {
+    final now = DateTime.now();
+    _recentDownloads.removeWhere(
+      (_, time) => now.difference(time) > const Duration(seconds: 5),
+    );
+    if (_recentDownloads.containsKey(url)) return false;
+    _recentDownloads[url] = now;
+    return true;
+  }
+
+  void _onNativeDownload(Map<String, String> args) {
+    final url = args['url'] ?? '';
+    if (url.isEmpty || !_claimDownload(url)) return;
+    unawaited(_downloadHttp(
+      url: url,
+      explicitName: '',
+      disposition: args['contentDisposition'] ?? '',
+      mime: args['mimetype'] ?? '',
+      userAgent: args['userAgent'] ?? '',
+    ));
+  }
+
+  Future<void> _downloadFromPage(Map<dynamic, dynamic> message) async {
+    final url = message['url'] as String? ?? '';
+    if (url.isEmpty || !_claimDownload(url)) return;
+    await _downloadHttp(
+      url: url,
+      explicitName: message['filename'] as String? ?? '',
+      disposition: '',
+      mime: message['mime'] as String? ?? '',
+      userAgent: message['userAgent'] as String? ?? '',
+    );
+  }
+
+  Future<void> _downloadHttp({
+    required String url,
+    required String explicitName,
+    required String disposition,
+    required String mime,
+    required String userAgent,
+  }) async {
+    final name = resolveDownloadFilename(
+      explicit: explicitName,
+      disposition: disposition,
+      url: url,
+      mime: mime,
+    );
+    final resolvedMime = effectiveMime(mime, name);
+    try {
+      final saved = await PortalFileBridge.downloadUrl(
+        url: url,
+        filename: name,
+        mimetype: resolvedMime,
+        userAgent: userAgent,
+      );
+      if (saved == null || saved.isEmpty) {
+        await _notifyDownload(name, success: false);
+        return;
+      }
+      await _presentSaved(name, resolvedMime, saved);
+    } on PlatformException {
+      await _notifyDownload(name, success: false);
+    }
+  }
+
+  Future<void> _saveFileChunk(Map<dynamic, dynamic> message) async {
+    final index = _asInt(message['index']);
+    final total = _asInt(message['total']);
+    if (index == null || total == null) return;
+    final result = _downloads.add(
+      id: message['id'] as String? ?? '',
+      index: index,
+      total: total,
+      data: message['data'] as String? ?? '',
+    );
+    if (result.failed) {
+      await _notifyDownload(
+        safeDownloadName(message['filename'] as String? ?? ''),
+        success: false,
+      );
+      return;
+    }
+    final bytes = result.bytes;
+    if (bytes == null || bytes.isEmpty) return;
+    final name = safeDownloadName(
+      message['filename'] as String? ?? '',
+      fallback: message['mime']?.toString().toLowerCase().contains('pdf') == true
+          ? 'dokument.pdf'
+          : 'download.bin',
+    );
+    final mime = effectiveMime(message['mime'] as String? ?? '', name);
+    try {
+      final saved = await PortalFileBridge.saveBytes(
+        filename: name,
+        mimetype: mime,
+        bytes: bytes,
+      );
+      if (saved == null || saved.isEmpty) {
+        await _notifyDownload(name, success: false);
+        return;
+      }
+      await _presentSaved(name, mime, saved);
+    } on PlatformException {
+      await _notifyDownload(name, success: false);
+    }
+  }
+
+  int? _asInt(Object? value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    return null;
+  }
+
+  Future<void> _presentSaved(String name, String mime, String uri) async {
+    try {
+      await PortalFileBridge.openUri(uri, mime);
+    } catch (_) {}
+    await _notifyDownload(name, success: true, uri: uri, mime: mime);
+  }
+
+  Future<void> _openSavedDownload(String payload) async {
+    final rest = payload.substring(_downloadPayloadPrefix.length);
+    final split = rest.split('\n');
+    final uri = split.first;
+    final mime = split.length > 1 && split[1].isNotEmpty
+        ? split[1]
+        : 'application/octet-stream';
+    if (uri.isEmpty) return;
+    await PortalFileBridge.openUri(uri, mime);
+  }
+
+  Future<void> _notifyDownload(
+    String name, {
+    required bool success,
+    String? uri,
+    String? mime,
+  }) async {
+    if (!mounted) return;
+    final status = await Permission.notification.status;
+    if (!status.isGranted) return;
+    final payload = success && uri != null
+        ? '$_downloadPayloadPrefix$uri\n${mime ?? ''}'
+        : null;
+    try {
+      await _notifications.show(
+        DateTime.now().millisecondsSinceEpoch.remainder(1 << 31),
+        success ? name : 'Sťahovanie zlyhalo',
+        success ? 'Súbor je v priečinku Stiahnuté' : name,
+        const NotificationDetails(
+          android: AndroidNotificationDetails(
+            portalDownloadChannelId,
+            portalDownloadChannelName,
+            channelDescription: 'Saved portal documents',
+            importance: Importance.defaultImportance,
+            priority: Priority.defaultPriority,
+          ),
+        ),
+        payload: payload,
+      );
+    } catch (_) {}
   }
 
   Future<void> _onPlatformPermissionRequest(

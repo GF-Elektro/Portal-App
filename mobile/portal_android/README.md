@@ -6,7 +6,7 @@ Flutter WebView shell for [https://portal.gfelektro.com](https://portal.gfelektr
 | --- | --- |
 | Application ID | `com.gfelektro.portal.android` |
 | Display name | G&F Portal EU |
-| Version | `pubspec.yaml` (`1.0.78+10078`; Play version code **10078**) |
+| Version | `pubspec.yaml` (`1.0.79+10079`; Play version code **10079**) |
 
 ## Requirements
 
