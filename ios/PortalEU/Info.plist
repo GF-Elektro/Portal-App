@@ -32,6 +32,10 @@
 	<string>Das G&amp;F Portal EU benötigt Mikrofonzugriff für Sprachnachrichten, Diktat und Audiofunktionen.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Das G&amp;F Portal EU kann optional den Standort für Tagesberichte speichern, wenn du die GPS-Erfassung aktivierst.</string>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

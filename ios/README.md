@@ -6,9 +6,9 @@ Native SwiftUI + WKWebView client for the employee portal at [https://portal.gfe
 | --- | --- |
 | Bundle ID | `com.gfelektro.portal.ios` |
 | Display name | G&F Portal EU |
-| Marketing version | 1.0.30 (see Xcode **General**) |
+| Marketing version | 1.0.78 (see Xcode **General**) |
 
-**Behavior (see `PortalEU/PortalWebView.swift`):** Portal and Google/Firebase auth hosts load inside the web view; other links open in Safari. MIME types the web view cannot preview (e.g. PDFs) are downloaded into the app **Documents** folder.
+**Behavior (see `PortalEU/PortalWebView.swift`):** Portal and Google/Firebase auth hosts load inside the web view; other links open in Safari. Document downloads, including files the page builds in memory, are saved into the app **Documents** folder and opened. A file input uses the system picker, and the chosen file is returned to the page.
 
 **Notifications:** [`src/portal-native-bridge.js`](../src/portal-native-bridge.js) is injected at document start once `window.portalNativeAPI` is wired in Swift (see release notes from 1.0.29 onward).
 

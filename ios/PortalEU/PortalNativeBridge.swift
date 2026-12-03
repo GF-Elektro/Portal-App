@@ -20,6 +20,7 @@ final class PortalNativeBridge: NSObject, UNUserNotificationCenterDelegate, WKSc
 
     func attach(to webView: WKWebView, userContentController: WKUserContentController) {
         self.webView = webView
+        PortalFileCoordinator.shared.webView = webView
         userContentController.removeScriptMessageHandler(forName: handlerName)
         userContentController.add(self, name: handlerName)
         if let pendingClickScript {
@@ -154,6 +155,8 @@ final class PortalNativeBridge: NSObject, UNUserNotificationCenterDelegate, WKSc
             let message = body["message"] as? String ?? ""
             let url = body["url"] as? String ?? ""
             print("[PORTAL-WEB][\(level)][\(url)] \(message)")
+        case "downloadUrl", "saveFileChunk", "pickFiles":
+            PortalFileCoordinator.shared.handle(action: action, body: body)
         default:
             break
         }
