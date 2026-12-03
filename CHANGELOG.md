@@ -15,6 +15,7 @@ From **1.0.19** onward, each release tag matches one section below (one logical 
 
 - **Android Google sign-in** — country sign-in hosts such as `accounts.google.sk` stay inside the app. The shell no longer rewrites that redirect and opens it in Chrome, which Google answered with HTTP 400. Play version code `10078`.
 - **Android document download and upload** — the Play shell saves portal PDFs and other documents into Downloads and opens them, including files the page builds in memory. The file picker follows the page accept type, so a document is no longer limited to a photo, and the chosen file is returned as a `file://` URI the WebView can read. Play version code `10079`.
+- **iOS document download and upload** — the TestFlight shell saves portal PDFs and other documents into the app Documents folder and opens them, including files the page builds in memory. The file picker follows the page accept type, so a document is no longer limited to a photo, and the chosen file is handed back to the page.
 
 ---
 

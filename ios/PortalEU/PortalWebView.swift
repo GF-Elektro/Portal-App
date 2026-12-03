@@ -2,8 +2,8 @@ import SwiftUI
 import WebKit
 
 /// WKWebView shell for the hosted portal. Auth and Google hosts stay inside the view;
-/// other links open in Safari. Non-previewable responses (for example PDFs) download
-/// into the app Documents directory.
+/// other links open in Safari. Document downloads are saved into the app Documents
+/// directory and opened. File inputs use the system picker and return the chosen file.
 struct PortalWebView: UIViewRepresentable {
     let url: URL
 
@@ -20,6 +20,11 @@ struct PortalWebView: UIViewRepresentable {
         configuration.applicationNameForUserAgent = "GFPortalShell/ios"
 
         let userContent = configuration.userContentController
+        userContent.addUserScript(WKUserScript(
+            source: portalFileHookSource,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        ))
         let prelude = WKUserScript(
             source: PortalNativeBridge.portalAPIPreludeScript(),
             injectionTime: .atDocumentStart,
@@ -48,7 +53,7 @@ struct PortalWebView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         static let sharedProcessPool = WKProcessPool()
 
         weak var mainWebView: WKWebView?
@@ -136,7 +141,7 @@ struct PortalWebView: UIViewRepresentable {
             navigationAction: WKNavigationAction,
             didBecome download: WKDownload
         ) {
-            download.delegate = self
+            download.delegate = PortalFileCoordinator.shared
         }
 
         func webView(
@@ -144,18 +149,7 @@ struct PortalWebView: UIViewRepresentable {
             navigationResponse: WKNavigationResponse,
             didBecome download: WKDownload
         ) {
-            download.delegate = self
-        }
-
-        func download(
-            _ download: WKDownload,
-            decideDestinationUsing response: URLResponse,
-            suggestedFilename: String,
-            completionHandler: @escaping (URL?) -> Void
-        ) {
-            let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-            let safeName = suggestedFilename.isEmpty ? "download.bin" : suggestedFilename
-            completionHandler(documents?.appendingPathComponent(safeName))
+            download.delegate = PortalFileCoordinator.shared
         }
 
         @available(iOS 15.0, *)
