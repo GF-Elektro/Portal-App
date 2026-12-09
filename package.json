@@ -192,7 +192,7 @@
     }
   },
   "devDependencies": {
-    "electron": "^44.11.5",
+    "electron": "^44.12.1",
     "electron-builder": "^26.18.0",
     "png-to-ico": "^3.0.2",
     "sharp": "^0.35.5"
